@@ -6,7 +6,7 @@ The months covered are the files present in `data/processed/`.
 
 ## The data
 
-`data/processed/public_mempool_YYYY-MM.parquet`, one file per month of first sighting, sorted by hash. A hash appears in exactly one file. Only public hashes are included; a hash that was never publicly seen is absent.
+`data/processed/public_mempool_YYYY-MM.parquet`, one file per month of first sighting, sorted by hash. A hash appears in exactly one file. Only public hashes are included; a hash that was never publicly seen is absent. The data files are hosted on Box: https://utexas.box.com/s/rgcuasufhaguicqxux6hwl7tpl7hwwv1
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -94,14 +94,16 @@ A run first downloads the Dumpster and Xatu daily files for all the months to ad
 2. Combines Dumpster and Xatu under the public rule, drops hashes already published in earlier months (`data/interim/hash_index/`), and attaches the block time.
 3. Writes `data/processed/public_mempool_YYYY-MM.parquet`. A hash whose first sighting belongs to an earlier month (a straggler at a day boundary) is merged into that month's file.
 4. Fills null `included_ts` in the last 3 months (`--refresh-months`) from the blocks added since the previous run. A hash first seen at the end of a month is usually mined in the next one.
-5. Verifies the new file (unique, sorted, `first_seen` inside the month), then updates the index and `data/state.json` last, so an interrupted run can be rerun. One line of statistics per run is appended to `data/update_log.jsonl`.
+5. Verifies the new file (unique, sorted, `first_seen` inside the month), then updates the index and `data/state.json` last, so an interrupted run can be rerun. One line of statistics per run is appended to `logs/update_log.jsonl`.
+
+A real run and `--init` start in a supervising process: if the Python process crashes (segfault, no Python error), it starts a fresh process and resumes from the saved progress, at most `--retries` times (default 2; `--retries 0` or `--no-supervise` turns it off). Errors the script reports itself are not retried. Each restart prints a `[supervisor]` line.
 
 Needs the node for the chain extension (`--no-chain` if the chain data is already in place); `--no-download` if the days are already in place. Do not run two updates at once.
 
 Limits of the update:
 - A hash is matched against the index by 8 bytes of the hash. A false match between two different hashes has a probability of about 1e-3 per month over the whole history and would drop one new hash.
-- Block times are looked up from one day before the month starts. This assumes a transaction is not mined more than a day before a sentry first sees it. A hash mined earlier keeps a null `included_ts`.
-- The monthly update has been tested on a small synthetic dataset only, not yet on a real month.
+- Block times are looked up from 7 days before the month starts (`LOOKBACK_DAYS` in `scripts/update_month.py`). This assumes a transaction is not mined more than 7 days before a sentry first sees it. A hash mined earlier keeps a null `included_ts`. In the October 2026 rebuild test, a one-day lookback left 23,264 hashes null that the original build had set; the 7-day lookback filled 22,299 of them.
+- The monthly update was tested end to end on October 2026: the rebuilt file matches the original on `hash`, `first_seen` and every non-null `included_ts`, and differs only in which `included_ts` values are null (see above, plus 112 hashes set in the rebuild but null in the original, cause not established).
 
 ## Folder layout
 

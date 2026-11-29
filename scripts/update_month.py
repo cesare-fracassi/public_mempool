@@ -35,8 +35,10 @@ Commands (run from the repository root; needs a node for step 3 unless --no-chai
     python scripts/update_month.py --through 2026-12    # ... but stop after December 2026
     python scripts/update_month.py --month 2026-11 --no-download --no-chain   # one month, inputs already in place
 
-Assumption (stated, not measured): a transaction first seen by a sentry is not mined more than one day before it is seen,
-so block times are looked up from one day before the month starts. A hash mined earlier than that keeps a null included_ts.
+Assumption (stated, not measured): a transaction first seen by a sentry is not mined more than LOOKBACK_DAYS (7) days before it
+is seen, so block times are looked up from 7 days before the month starts. A hash mined earlier than that keeps a null included_ts.
+A real run (and --init) restarts itself in a fresh process, at most --retries (2) times, if the Python process crashes
+(segfault, no Python error); every step resumes from saved progress. Errors the script reports itself are not retried.
 Not safe to run two updates at once.
 """
 import argparse
@@ -70,6 +72,7 @@ def _load(name: str, file: str):
 
 comb = _load("combine06", "06_local_bn_dumpster_combine.py")  # the full build's combine rule, reused
 SHARDS = comb.SHARDS
+LOOKBACK_DAYS = 7   # days before the month starts from which block times are looked up for included_ts
 shard_expr = comb.shard_expr
 
 KEY_DT = pl.Binary
@@ -353,7 +356,7 @@ def update_month(a, p: Paths, month: str):
     chain_last_ts = int(blocks.filter(pl.col("block_number") == chain_last)["block_timestamp"].item())
     if chain_last_ts < end_epoch - 24:   # the last block of the month is at most one slot (12 s) before its end
         sys.exit(f"chain data ends at block {chain_last:,} ({dt.datetime.utcfromtimestamp(chain_last_ts)} UTC), before the end of {month}")
-    win_first = int(blocks.filter(pl.col("block_timestamp") >= start_epoch - 86400)["block_number"].min())
+    win_first = int(blocks.filter(pl.col("block_timestamp") >= start_epoch - LOOKBACK_DAYS * 86400)["block_number"].min())
     read_from = min(win_first, int(st["chain_last_block"]) + 1)
     print(f"chain: blocks to {chain_last:,}; month window starts at block {win_first:,}; "
           f"previous run saw block {st['chain_last_block']:,}; reading transactions from block {read_from:,}", flush=True)
@@ -464,7 +467,7 @@ def update_month(a, p: Paths, month: str):
 
     # ---- commit: index first, state last
     for s in SHARDS:
-        os.replace(idx_new / f"shard_{s}.parquet", p.index / f"shard_{s}.parquet")
+        shutil.move(str(idx_new / f"shard_{s}.parquet"), str(p.index / f"shard_{s}.parquet"))  # os.replace fails across drives (work dir on D:, data on C:)
     n_index = sum(pl.scan_parquet(p.index / f"shard_{s}.parquet").select(pl.len()).collect().item() for s in SHARDS)
     new_state = {"last_month": month, "chain_last_block": chain_last, "index_rows": n_index,
                  "updated_utc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
@@ -543,6 +546,21 @@ def status(a, p: Paths):
             print(f"would add {m}: Dumpster days present {sum(ds.values())}, Xatu days present {sum(xa.values())} of {len(ds)}")
 
 
+def supervise(retries: int) -> int:
+    """Run this script in a child process. A long Polars process has segfaulted (exit 139 / 0xC0000005, no Python error) on
+    the Windows desktop; every step resumes from saved progress, so a fresh process finishes the job. Only a crash is retried:
+    exit 0 is success, 1 and 2 are errors the script reported itself (checks, missing inputs), which a rerun would not fix."""
+    env = {**os.environ, "UPDATE_MONTH_CHILD": "1"}
+    rc = 0
+    for attempt in range(retries + 1):
+        rc = subprocess.run([sys.executable, "-u", os.path.abspath(sys.argv[0]), *sys.argv[1:]], env=env).returncode
+        if rc in (0, 1, 2):
+            return rc
+        print(f"[supervisor] the process crashed with exit code {rc} (attempt {attempt + 1} of {retries + 1})"
+              + ("; starting a fresh process to resume" if attempt < retries else "; no retries left"), flush=True)
+    return rc
+
+
 def main():
     ap = argparse.ArgumentParser(description="Add one month to the public mempool dataset.")
     ap.add_argument("--data-dir", default="data")
@@ -560,7 +578,11 @@ def main():
     ap.add_argument("--refresh-months", type=int, default=3)
     ap.add_argument("--clean-work", action="store_true", help="delete the month's scratch folder when done")
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--retries", type=int, default=2, help="reruns after a crash of the Python process itself (segfault); 0 = none")
+    ap.add_argument("--no-supervise", action="store_true", help="run in this process (used by the supervisor)")
     a = ap.parse_args()
+    if not (a.status or a.dry_run or a.no_supervise or os.environ.get("UPDATE_MONTH_CHILD")):
+        sys.exit(supervise(a.retries))
     p = Paths(a)
     if a.status:
         status(a, p)
