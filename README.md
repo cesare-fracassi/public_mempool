@@ -102,8 +102,7 @@ Needs the node for the chain extension (`--no-chain` if the chain data is alread
 
 Limits of the update:
 - A hash is matched against the index by 8 bytes of the hash. A false match between two different hashes has a probability of about 1e-3 per month over the whole history and would drop one new hash.
-- Block times are looked up from 7 days before the month starts (`LOOKBACK_DAYS` in `scripts/update_month.py`). This assumes a transaction is not mined more than 7 days before a sentry first sees it. A hash mined earlier keeps a null `included_ts`. In the October 2026 rebuild test, a one-day lookback left 23,264 hashes null that the original build had set; the 7-day lookback filled 22,299 of them.
-- The monthly update was tested end to end on October 2026: the rebuilt file matches the original on `hash`, `first_seen` and every non-null `included_ts`, and differs only in which `included_ts` values are null (see above, plus 112 hashes set in the rebuild but null in the original, cause not established).
+- Block times are looked up from 7 days before the month starts (`LOOKBACK_DAYS` in `scripts/update_month.py`). This assumes a transaction is not mined more than 7 days before a sentry first sees it. A hash mined earlier keeps a null `included_ts`.
 
 ## Folder layout
 
